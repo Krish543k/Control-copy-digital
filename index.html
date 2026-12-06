@@ -3283,16 +3283,41 @@ function _showGpsWarning(msg) {
 async function refreshLoginSettingsFromServer() {
     const binId = getBinId();
     const apiKey = getApiKey();
-    if (!binId || !apiKey) return false;
+    if (!binId) return false;
+
+    const url = 'https://api.jsonbin.io/v3/b/' + binId + '/latest';
+    let res = null;
+    if (apiKey) {
+        try {
+            res = await fetchWithTimeout(url, {
+                headers: { 'X-Bin-Meta': 'false', 'X-Access-Key': apiKey },
+                cache: 'no-store'
+            }, 8000);
+        } catch (err) {
+            console.warn('Keyed settings read failed; trying public read:', err);
+        }
+    }
+    // Public bins can be read without a key. This also supports a GitHub Pages
+    // first visit where this site's localStorage has not been populated yet.
+    if (!res || !res.ok) {
+        try {
+            res = await fetchWithTimeout(url, {
+                headers: { 'X-Bin-Meta': 'false' },
+                cache: 'no-store'
+            }, 8000);
+        } catch (err) {
+            console.warn('Public settings read failed:', err);
+            return false;
+        }
+    }
+    if (!res.ok) {
+        console.warn('Login settings read failed: HTTP ' + res.status);
+        return false;
+    }
 
     try {
-        const res = await fetchWithTimeout('https://api.jsonbin.io/v3/b/' + binId + '/latest', {
-            headers: { 'X-Bin-Meta': 'false', 'X-Access-Key': apiKey }
-        }, 8000);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
-        const rec = (json.record || json || {});
-
+        const rec = json.record || json || {};
         if (rec.adminPassword) localStorage.setItem('admin_password', rec.adminPassword);
         if (rec.viewPassword) localStorage.setItem('view_password', rec.viewPassword);
         if (rec.locationSettings) {
@@ -3302,12 +3327,11 @@ async function refreshLoginSettingsFromServer() {
             if (ls.loc_radius) localStorage.setItem('loc_radius', ls.loc_radius);
             if (ls.loc_enabled !== undefined) localStorage.setItem('loc_enabled', String(ls.loc_enabled));
         }
-
         if (localStorage.getItem('loc_enabled') === 'true') startLocationWatch();
         updateLocationDots();
         return true;
     } catch (err) {
-        console.warn('Login settings refresh failed:', err);
+        console.warn('Login settings response could not be applied:', err);
         return false;
     }
 }
@@ -10490,55 +10514,28 @@ AUTO_LOCK_EVENTS.forEach(evt => {
 
 function unlockApp(role) {
     window._userRole = role || 'admin';
-    resetAutoLock();
-    // Save login history
-    _saveLoginLog(role || 'admin');
-    // Close side menu if open
+    try { resetAutoLock(); } catch (err) { console.warn('Auto-lock setup failed:', err); }
+    try { _saveLoginLog(role || 'admin'); } catch (err) { console.warn('Login history could not be saved:', err); }
     const sideMenu = document.getElementById('sideMenu');
     if (sideMenu) sideMenu.classList.remove('active');
-    vibrateDevice([100]);
-    loadDarkMode();
-    loadTheme();
+    try { vibrateDevice([100]); } catch (err) {}
+    try { loadDarkMode(); loadTheme(); } catch (err) { console.warn('Theme setup failed:', err); }
 
-    // Show loading on password screen while syncing
-    const pwdBox = document.querySelector('.password-box');
-    if (pwdBox) {
-        pwdBox.innerHTML = `
-            <div style="text-align:center;padding:20px 0;">
-                <div style="width:60px;height:60px;border:5px solid rgba(102,126,234,0.2);border-top:5px solid #667eea;border-radius:50%;animation:spin 0.8s linear infinite;margin:0 auto 20px;"></div>
-                <div style="font-size:16px;font-weight:700;color:#667eea;">Syncing data...</div>
-                <div style="font-size:12px;color:#aaa;margin-top:6px;">Please wait</div>
-            </div>`;
-    }
+    // Open from this device immediately; server sync continues in the background.
+    const screen = document.getElementById('passwordScreen');
+    if (screen) screen.style.display = 'none';
+    showEmptyState();
+    applyRoleAccess(window._userRole);
+    setTimeout(() => applyPersonalAccess(), 100);
+    setTimeout(openRequestedPcodeCard, 250);
+    setTimeout(showHighlightNotePopup, 800);
 
-    // Sync on login, then apply access control after server data arrives
     if (getBinId()) {
         syncFromServer().then(() => {
-            // Hide password screen now
-            document.getElementById('passwordScreen').style.display = 'none';
-            showEmptyState();
             applyRoleAccess(window._userRole);
-            setTimeout(() => applyPersonalAccess(), 100);
             const term = document.getElementById('searchInput')?.value?.trim();
             if (term) searchData();
-            setTimeout(openRequestedPcodeCard, 250);
-            setTimeout(showHighlightNotePopup, 800);
-        }).catch(() => {
-            // Sync fail — still open app
-            document.getElementById('passwordScreen').style.display = 'none';
-            showEmptyState();
-            applyRoleAccess(window._userRole);
-            setTimeout(() => applyPersonalAccess(), 100);
-            setTimeout(openRequestedPcodeCard, 250);
-        });
-    } else {
-        // No server — open immediately
-        document.getElementById('passwordScreen').style.display = 'none';
-        showEmptyState();
-        applyRoleAccess(window._userRole);
-        setTimeout(() => applyPersonalAccess(), 100);
-        setTimeout(openRequestedPcodeCard, 250);
-            setTimeout(showHighlightNotePopup, 800);
+        }).catch(err => console.warn('Background server sync failed:', err));
     }
 }
 </script>
